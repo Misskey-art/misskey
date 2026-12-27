@@ -15,6 +15,17 @@ import { MiUserPending, MiUserProfile } from '@/models/_.js';
 describe('登録に使えるメールアドレスの制限', () => {
 	let admin: misskey.entities.SignupSuccessResponse;
 
+	/**
+	 * そのメールアドレスでの新規登録を受け付けるか(emailRequiredForSignupをオンにしてから呼ぶ)。
+	 * 登録済みのアドレスを外から調べられないよう、断った理由はAPIの応答に含めない
+	 */
+	async function isAcceptedForSignup(emailAddress: string): Promise<boolean> {
+		const res = await api('signup', { username: randomString(), password: 'test', emailAddress });
+		assert.ok(res.status === 204 || res.status === 400, `unexpected status: ${res.status}`);
+		assert.strictEqual(res.body, null);
+		return res.status === 204;
+	}
+
 	beforeAll(async () => {
 		admin = await signup({ username: 'admin' });
 		// メールサーバーの実在確認(DNS)に頼らないよう、メールアドレスの検証は形式だけにする
@@ -59,26 +70,21 @@ describe('登録に使えるメールアドレスの制限', () => {
 	});
 
 	test('+タグを禁止すると、既存のアカウントが無くても+を含むアドレスは使えない', async () => {
-		await api('admin/update-meta', { blockEmailPlusAliasRegistration: true }, admin);
-		const plus = await api('email-address/available', { emailAddress: 'nobody-art+1@example.com' });
-		assert.deepStrictEqual(plus.body, { available: false, reason: 'plusTag' });
-		const plain = await api('email-address/available', { emailAddress: 'nobody-art@example.com' });
-		assert.deepStrictEqual(plain.body, { available: true, reason: null });
+		await api('admin/update-meta', { blockEmailPlusAliasRegistration: true, emailRequiredForSignup: true }, admin);
+		assert.strictEqual(await isAcceptedForSignup('nobody-art+1@example.com'), false);
+		assert.strictEqual(await isAcceptedForSignup('nobody-art@example.com'), true);
 
 		await api('admin/update-meta', { blockEmailPlusAliasRegistration: false }, admin);
-		const off = await api('email-address/available', { emailAddress: 'nobody-art+1@example.com' });
-		assert.deepStrictEqual(off.body, { available: true, reason: null });
+		assert.strictEqual(await isAcceptedForSignup('nobody-art+1@example.com'), true);
 	});
 
 	test('Gmailのドットを禁止すると、.を含むGmailのアドレスは使えない(ほかのドメインは使える)', async () => {
-		await api('admin/update-meta', { blockEmailDotAliasRegistration: true }, admin);
+		await api('admin/update-meta', { blockEmailDotAliasRegistration: true, emailRequiredForSignup: true }, admin);
 		for (const emailAddress of ['no.body.art@Gmail.com', 'no.body.art@googlemail.com']) {
-			const res = await api('email-address/available', { emailAddress });
-			assert.deepStrictEqual(res.body, { available: false, reason: 'gmailDot' });
+			assert.strictEqual(await isAcceptedForSignup(emailAddress), false, emailAddress);
 		}
 		for (const emailAddress of ['nobodyart@gmail.com', 'no.body.art@example.com']) {
-			const res = await api('email-address/available', { emailAddress });
-			assert.deepStrictEqual(res.body, { available: true, reason: null });
+			assert.strictEqual(await isAcceptedForSignup(emailAddress), true, emailAddress);
 		}
 	});
 
@@ -89,12 +95,11 @@ describe('登録に使えるメールアドレスの制限', () => {
 		const local = `alias-${randomString()}`;
 		await profiles.update({ userId: user.id }, { email: `${local}+old@example.com`, emailVerified: true });
 
-		const before = await api('email-address/available', { emailAddress: `${local}@example.com` });
-		assert.deepStrictEqual(before.body, { available: true, reason: null });
+		await api('admin/update-meta', { emailRequiredForSignup: true }, admin);
+		assert.strictEqual(await isAcceptedForSignup(`${local}@example.com`), true);
 
 		await api('admin/update-meta', { blockEmailPlusAliasRegistration: true }, admin);
-		const after = await api('email-address/available', { emailAddress: `${local.toUpperCase()}@example.com` });
-		assert.deepStrictEqual(after.body, { available: false, reason: 'used' });
+		assert.strictEqual(await isAcceptedForSignup(`${local.toUpperCase()}@example.com`), false);
 	});
 
 	test('メールアドレスの変更では、別名の判定で本人の今のアドレスを使用済みとみなさない', async () => {
@@ -119,13 +124,11 @@ describe('登録に使えるメールアドレスの制限', () => {
 		const local = `dot${randomString()}`;
 		await profiles.update({ userId: user.id }, { email: `${local.slice(0, 4)}.${local.slice(4)}@gmail.com`, emailVerified: true });
 
-		await api('admin/update-meta', { blockEmailDotAliasRegistration: true }, admin);
-		const res = await api('email-address/available', { emailAddress: `${local}@gmail.com` });
-		assert.deepStrictEqual(res.body, { available: false, reason: 'used' });
+		await api('admin/update-meta', { blockEmailDotAliasRegistration: true, emailRequiredForSignup: true }, admin);
+		assert.strictEqual(await isAcceptedForSignup(`${local}@gmail.com`), false);
 		// Gmail以外のドメインでは、.を別の文字として扱う
 		await profiles.update({ userId: user.id }, { email: `${local.slice(0, 4)}.${local.slice(4)}@example.com` });
-		const other = await api('email-address/available', { emailAddress: `${local}@example.com` });
-		assert.deepStrictEqual(other.body, { available: true, reason: null });
+		assert.strictEqual(await isAcceptedForSignup(`${local}@example.com`), true);
 	});
 
 	describe('確認のリンクを開いたとき', () => {
