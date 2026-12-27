@@ -63,7 +63,7 @@ import MkInput from '@/components/MkInput.vue';
 import MkCaptcha from '@/components/MkCaptcha.vue';
 
 const props = defineProps<{
-	user: Misskey.entities.UserDetailed;
+	user: Pick<Misskey.entities.UserDetailed, 'username' | 'name' | 'avatarUrl'>;
 	needCaptcha: boolean;
 }>();
 
