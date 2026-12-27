@@ -21,6 +21,7 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .node-version
+      - .github/misskey/configure-test.mjs
       - .github/misskey/test.yml
       - packages-private/diagnostics-shared/**
       - packages-private/diagnostics-frontend/**
@@ -45,14 +46,14 @@ jobs:
       postgres:
         image: postgres:18
         ports:
-          - 54312:5432
+          - 5432
         env:
           POSTGRES_DB: test-misskey
           POSTGRES_HOST_AUTH_METHOD: trust
       redis:
         image: redis:8
         ports:
-          - 56312:6379
+          - 6379
 
     steps:
       # head は PR をマージした結果 (github.sha = refs/pull/<番号>/merge のコミット)、
@@ -101,11 +102,19 @@ jobs:
         working-directory: base
         run: pnpm i --frozen-lockfile
 
-      - name: Configure base
-        working-directory: base
-        run: |
-          cp .github/misskey/test.yml .config
-          sed -i "s#^url: .*#url: 'http://127.0.0.1:61812'#" .github/misskey/test.yml .config/test.yml
+      - name: Install dependencies for head
+        working-directory: head
+        run: pnpm i --frozen-lockfile
+
+      # misskey.art独自: 診断は http://127.0.0.1:61812 に直接つなぐので、テスト用の設定のURLもそれに合わせる
+      # (configure-test.mjs は、この test.yml を元に CI 用の設定を作る)
+      - name: Use the loopback URL for diagnostics
+        run: sed -i "s#^url: .*#url: 'http://127.0.0.1:61812'#" base/.github/misskey/test.yml head/.github/misskey/test.yml
+
+      - name: Configure test services
+        env:
+          JOB_SERVICES: ${{ toJSON(job.services) }}
+        run: node head/.github/misskey/configure-test.mjs base head
 
       - name: Build base
         working-directory: base
@@ -113,16 +122,6 @@ jobs:
           FRONTEND_BUNDLE_VISUALIZER: 'true'
           FRONTEND_BUNDLE_VISUALIZER_FILE: ${{ runner.temp }}/frontend-diagnostics/base-bundle-stats.json
         run: pnpm build
-
-      - name: Install dependencies for head
-        working-directory: head
-        run: pnpm i --frozen-lockfile
-
-      - name: Configure head
-        working-directory: head
-        run: |
-          cp .github/misskey/test.yml .config
-          sed -i "s#^url: .*#url: 'http://127.0.0.1:61812'#" .github/misskey/test.yml .config/test.yml
 
       - name: Build head
         working-directory: head
