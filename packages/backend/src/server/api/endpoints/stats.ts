@@ -65,6 +65,9 @@ export const paramDef = {
 	required: [],
 } as const;
 
+// misskey.art独自: リアクションがこの件数以上なら、数えずに推定の件数を返す
+const MIN_ROWS_TO_ESTIMATE = 1_000_000;
+
 @Injectable()
 export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-disable-line import/no-default-export
 	constructor(
@@ -91,7 +94,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				//originalReactionsCount,
 				instances,
 			] = await Promise.all([
-				this.noteReactionsRepository.count({ cache: 3600000 }), // 1 hour
+				this.getReactionsCount(),
 				//this.noteReactionsRepository.count({ where: { userHost: IsNull() }, cache: 3600000 }),
 				this.instancesRepository.count({ cache: 3600000 }),
 			]);
@@ -108,5 +111,19 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				driveUsageRemote: 0,
 			};
 		});
+	}
+
+	/**
+	 * misskey.art独自: 件数が多いと、数え終わる前にstatement_timeoutで打ち切られて結果がキャッシュされず、
+	 * 呼ばれるたびに数え直してDBを使い切ってしまう。そのときは、PostgreSQLが持っている推定の行数を使う
+	 */
+	private async getReactionsCount() {
+		// VACUUMやANALYZEのときに更新される値。一度も行われていなければ-1
+		const [{ estimate }] = await this.noteReactionsRepository.query<{ estimate: number }[]>(
+			'SELECT reltuples::bigint AS estimate FROM pg_class WHERE oid = \'note_reaction\'::regclass',
+		);
+		if (estimate >= MIN_ROWS_TO_ESTIMATE) return estimate;
+
+		return await this.noteReactionsRepository.count({ cache: 3600000 }); // 1 hour
 	}
 }
